@@ -53,7 +53,14 @@ class BaseGQLModel:
     def from_db(cls, db_row):
         if db_row is None:
             return None
-        return cls(id=db_row.id, _dbdata=db_row)
+        # ScalarResolver z uoishelpers cte cizi klic primo z instance (getattr), ne z _dbdata,
+        # proto se kopiruji jednoducha pole; pole s resolverem (vztahy) zustavaji jen v _dbdata
+        values = {
+            field.python_name: getattr(db_row, field.python_name)
+            for field in cls.__strawberry_definition__.fields
+            if field.base_resolver is None and field.python_name != 'id' and hasattr(db_row, field.python_name)
+        }
+        return cls(id=db_row.id, _dbdata=db_row, **values)
 
     @classmethod
     async def load_with_loader(cls, info: ApplicationInfo, id: IDType):

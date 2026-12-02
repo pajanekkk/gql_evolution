@@ -64,14 +64,12 @@ class SessionCommitExtension(SchemaExtension):
         return LoaderMap(session)
 
     def _get_operation_type(self) -> str | None:
-        operation = getattr(self.execution_context, 'operation', None)
-        if operation is None:
+        # Strawberry ExecutionContext ma typ operace v `operation_type` (atribut `operation` nema);
+        # bez zpracovaneho dokumentu vyhodi RuntimeError, pak typ neni znam
+        try:
+            operation_type = self.execution_context.operation_type
+        except (AttributeError, RuntimeError):
             return None
-
-        operation_type = getattr(operation, 'operation', None)
-        if operation_type is None:
-            return None
-
         return getattr(operation_type, 'value', operation_type)
 
     async def on_operation(self):
@@ -107,7 +105,9 @@ class SessionCommitExtension(SchemaExtension):
 
                 yield
 
-                operation_type = self._get_operation_type() or 'mutation'
+                # commit jen u rozpoznane mutace; dotaz nebo neznamy typ (dokument se nezpracoval,
+                # zadny resolver nebezel) konci rollbackem
+                operation_type = self._get_operation_type()
                 errors = context.get('errors', [])
 
                 if errors:

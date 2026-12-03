@@ -10,6 +10,7 @@ from __future__ import annotations
 import collections
 import datetime
 import json
+import os
 import pathlib
 import types
 import uuid
@@ -63,10 +64,19 @@ def enable_foreign_keys(dbapi_connection, _record):
 
 @pytest_asyncio.fixture
 async def session_maker():
-    engine = create_async_engine("sqlite+aiosqlite:///:memory:", poolclass=StaticPool)
-    event.listen(engine.sync_engine, "connect", enable_foreign_keys)
-    async with engine.begin() as connection:
-        await connection.run_sync(BaseDBModel.metadata.create_all)
+    # PERSONALITIES2_TEST_DATABASE_URL = samostatná testovací DB (např. Postgres); tabulky se
+    # pro každý test vytvoří znovu, proto nikdy nenastavuj adresu databáze s daty
+    url = os.getenv("PERSONALITIES2_TEST_DATABASE_URL")
+    if url:
+        engine = create_async_engine(url)
+        async with engine.begin() as connection:
+            await connection.run_sync(BaseDBModel.metadata.drop_all)
+            await connection.run_sync(BaseDBModel.metadata.create_all)
+    else:
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:", poolclass=StaticPool)
+        event.listen(engine.sync_engine, "connect", enable_foreign_keys)
+        async with engine.begin() as connection:
+            await connection.run_sync(BaseDBModel.metadata.create_all)
     yield async_sessionmaker(engine, expire_on_commit=False)
     await engine.dispose()
 
@@ -91,7 +101,7 @@ def mutation_extension(session_maker) -> tuple[SessionCommitExtension, GraphQLCo
     extension = SessionCommitExtension()
     extension.execution_context = types.SimpleNamespace(
         context=context,
-        operation=types.SimpleNamespace(operation=types.SimpleNamespace(value="mutation")),
+        operation_type=types.SimpleNamespace(value="mutation"),
     )
     return extension, context
 
@@ -163,17 +173,45 @@ async def test_update_with_stale_lastchange_is_rejected(session_maker, service_n
     async with session_maker() as session:
         ctx = service_ctx(session)
         service = getattr(ctx.Services, service_name)
-        result = await service.Update(
-            ctx=ctx,
-            entity=model(id=entity_id, lastchange=stale, **{field: new_value}),
-        )
-        await session.commit()
-
-        assert result is None
+        with pytest.raises(ServiceExceptionWithCode) as error:
+            await service.Update(
+                ctx=ctx,
+                entity=model(id=entity_id, lastchange=stale, **{field: new_value}),
+            )
+        assert error.value.code == "cb30622e-9cfb-48b9-bda9-3099eb458311"
 
     async with session_maker() as session:
         row = await session.get(model, entity_id)
         assert getattr(row, field) == original
+
+
+@pytest.mark.asyncio
+async def test_delete_checks_lastchange(session_maker):
+    entity_id = uuid.uuid4()
+
+    async with session_maker() as session:
+        ctx = service_ctx(session)
+        created = await ctx.Services.ContactService.Create(ctx=ctx, entity=ContactModel(id=entity_id, value="smazat"))
+        lastchange = created.lastchange
+        await session.commit()
+
+    async with session_maker() as session:
+        ctx = service_ctx(session)
+        stale = types.SimpleNamespace(id=entity_id, lastchange=lastchange - datetime.timedelta(days=1))
+        with pytest.raises(ServiceExceptionWithCode) as error:
+            await ctx.Services.ContactService.Delete(ctx=ctx, entity=stale)
+        assert error.value.code == "2d42b4fb-302f-4280-8e75-cc08eddfe9a2"
+
+        missing = types.SimpleNamespace(id=uuid.uuid4(), lastchange=lastchange)
+        with pytest.raises(ServiceExceptionWithCode) as error:
+            await ctx.Services.ContactService.Delete(ctx=ctx, entity=missing)
+        assert error.value.code == "c075c6f0-61ab-49aa-9d5f-2d13379db46c"
+
+        await ctx.Services.ContactService.Delete(ctx=ctx, entity=types.SimpleNamespace(id=entity_id, lastchange=lastchange))
+        await session.commit()
+
+    async with session_maker() as session:
+        assert await session.get(ContactModel, entity_id) is None
 
 
 @pytest.mark.asyncio
@@ -236,6 +274,25 @@ async def test_type_catalog_is_a_tree(session_maker, model):
 
         subtree = await session.scalars(select(model.id).where(model.path.like(f"{root_id}/%")))
         assert set(subtree) == {child_id, leaf_id}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("service_name", ["ContactTypeService", "EmploymentTypeService"])
+async def test_type_service_computes_path_from_parent(session_maker, service_name):
+    root_id, child_id = uuid.uuid4(), uuid.uuid4()
+
+    async with session_maker() as session:
+        ctx = service_ctx(session)
+        service = getattr(ctx.Services, service_name)
+        root = await service.Create(ctx=ctx, entity=types.SimpleNamespace(id=root_id, name="koren", parent_id=None))
+        child = await service.Create(ctx=ctx, entity=types.SimpleNamespace(id=child_id, name="uzel", parent_id=root_id))
+
+        assert root.path == str(root_id)
+        assert child.path == f"{root_id}/{child_id}"
+
+        with pytest.raises(ServiceExceptionWithCode) as error:
+            await service.Create(ctx=ctx, entity=types.SimpleNamespace(id=None, name="sirotek", parent_id=uuid.uuid4()))
+        assert error.value.code == "bb7b17e2-df54-49f9-a089-5ad40e86ac15"
 
 
 @pytest.mark.asyncio

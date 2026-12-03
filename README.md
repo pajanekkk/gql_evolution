@@ -176,7 +176,84 @@ Přidán `tests/services/test_personalities2_services.py` (31 testů). Běží n
 - konzistenci demo dat (cesty ve stromech, listové typy, RBAC, jeden preferovaný kontakt, data začátku a konce)
 - převod hodnot v `coerce_column_value`
 
-**Co zbývá:**
-- GQL vrstva pro Contact a Employment včetně direktivy `Relation` u cizích klíčů
-- kontrola `lastchange` v `BaseService.Delete`
-- oprava dvou starších selhávajících testů `BaseService`
+---
+
+### 2026-11-27 – Oprava update v servisním CLI (commit 41b3769)
+
+**Problém:** `update` přes servisní CLI smazal všechna pole, která nebyla v payloadu. CLI sestavovalo celou instanci modelu, takže nevyplněná pole měla hodnotu `None`, a funkce `update` z `uoishelpers` přeskakuje jen `strawberry.UNSET`, ne `None`.
+
+**Řešení:** `op_update` posílá službě jen pole z payloadu. Hlídá to test `test_cli_update_changes_only_fields_from_payload`.
+
+---
+
+### 2026-12-02 – GQL vrstva Contact a Employment
+
+**Co bylo přidáno:**
+- `src/GraphTypeDefinitions/Domain_Personalities2` – GQL typy `ContactTypeGQLModel`, `ContactGQLModel`, `EmploymentTypeGQLModel`, `EmploymentGQLModel` (federované, `keys=["id"]`), filtry `*InputFilter`, query `*_by_id` a `*_page` a mutace insert / update / delete
+- vazby: `parent`, `children` a `contacts` / `employments` u typů, `user` a `contact_type` / `employment_type` u záznamů; `UserGQLModel` má nově `contacts` a `employments` (vazba 1:N přes federaci, údaje o uživateli se nekopírují)
+- direktiva `@relation` u všech cizích klíčů (`user_id`, `parent_id`, `contact_type_id`, `employment_type_id`) v typech i ve vstupech
+- doména zapojena do kořenových `Query` a `Mutation` přes `Query_Domain_Personalities2` a `Mutation_Domain_Personalities2`
+- role mutací jsou na jednom místě v `roles.py`: číselníky smí měnit `administrátor`, kontakty a zaměstnání `administrátor` nebo `já` (uživatel nad vlastním záznamem)
+- `TypeTreeService` – společná služba obou číselníků, která při vložení dopočítá `path` z rodiče
+
+**Insert s kontextem a bez kontextu:**
+- **s kontextem** (`contactTypeInsert`, `employmentTypeInsert`): nový podtyp se vkládá pod existujícího rodiče. `LoadDataExtension(primary_key_name="parent_id")` načte rodiče a `RbacProviderExtension` z něj převezme RBAC objekt, takže podstrom dědí oprávnění.
+- **bez kontextu** (`contactTypeRootInsert`, `employmentTypeRootInsert`): nový kořen katalogu nemá rodiče, RBAC objekt posílá klient ve vstupu a čte ho `RbacInsertProviderExtension`.
+- `contactInsert` a `employmentInsert` jsou bez kontextu, protože rodičem je uživatel z jiného subgrafu, ke kterému tu není loader. `RbacInsertProviderExtension(rbac_key_name="user_id")` použije jako RBAC objekt přímo `user_id`.
+
+**Problémy a řešení (týkaly se celého repa, včetně Eventů):**
+- **`ScalarResolver` vracel `null`.** Čte cizí klíč přímo z instance GQL objektu, ale `BaseGQLModel.from_db` ukládal jen `id` a zbytek nechával v `_dbdata`. `from_db` teď kopíruje jednoduchá pole (vztahy zůstávají jen v `_dbdata`). Stejně byly rozbité `EventInvitation.event`, `.user` a `.state`.
+- **`UserGQLModel` neměl `resolve_reference`**, takže pole `user` padalo. Doplněna asynchronní verze, která vrací stub s `id`.
+- **Zastaralý update končil chybou „Cannot return null“** místo typové `UpdateError`, protože `IDLoader.update` při nesouhlasu `lastchange` vrací `None`. `BaseService.Update` z toho teď dělá chybu služby.
+- **`BaseService.Delete` nekontroloval `lastchange`.** Teď smazání se zastaralým `lastchange` odmítne. Vstup bez `lastchange` (servisní CLI) se nekontroluje.
+
+**Testy:** `tests/graphql/test_personalities2_gql.py` běží přes skutečné schéma s falešným WhoAmI a oprávněními nad SQLite v paměti. Hlídá oba druhy insertu, dědění RBAC, strom, CRUD s optimistickým zámkem, oprávnění, filtry, federaci uživatele a popisy a direktivy ve schématu. Spolu s testy služeb je to 47 testů a pokrytí `Domain_Personalities2` (DB, služby, GQL) je 100 %.
+
+---
+
+### 2026-12-02 – Oprava commitu u dotazů a testy na Postgresu
+
+**Problém:** `SessionCommitExtension` commitovala každou operaci, i dotazy. Typ operace četla z `execution_context.operation`, ale `ExecutionContext` ve Strawberry 0.336 má typ operace v `operation_type`. Funkce proto vždy vrátila `None` a extension pak použila výchozí `'mutation'`. Unit testy chybu nezachytily, protože jejich falešný kontext modeloval stejný neexistující atribut. Data se zatím nezměnila, protože dotazy nic nezapisují. Kdyby ale nějaký resolver při čtení něco změnil, uložilo by se to.
+
+**Řešení:**
+- typ operace se čte z `execution_context.operation_type`
+- commit nastane jen u rozpoznané mutace; dotaz nebo neznámý typ (dokument se nezpracoval, takže žádný resolver neběžel) končí rollbackem
+- nový test `test_real_schema_commits_only_mutations` ověřuje chování přes skutečné schéma: dotaz s názvem i bez něj → rollback, mutace → commit
+- falešné kontexty ve stávajících testech převedeny na skutečný atribut `operation_type`
+
+**Testy na Postgresu:** celá sada běžela proti samostatné dočasné databázi `gql_evolution_test` na Postgresu v Dockeru (211 testů prošlo, selhávají jen dva starší testy `BaseService`). Testy Personalities2 jdou na Postgresu pustit přes proměnnou `PERSONALITIES2_TEST_DATABASE_URL`. Bez ní běží nad SQLite v paměti. S ní se pro každý test tabulky smažou a vytvoří znovu, proto ji nikdy nenastavuj na databázi s daty. GraphQL dotazy jen pro čtení nad skutečnými demo daty fungují a končí rollbackem. Filtr `parent_id: {_eq: null}` (kořeny katalogu) `uoishelpers` nepodporuje.
+
+---
+
+### Co zbývá (stav k 2026-12-02)
+
+- autorizace jednotlivých atributů (kdo smí číst které pole)
+- oprava dvou starších selhávajících testů `BaseService` (`test_execute_service_method_maps_sqlalchemy_errors` a `test_execute_service_method_maps_unexpected_exception_with_origin` v duplicitním `tests/test_base_service_unit.py`)
+- kořeny katalogu nejdou vyfiltrovat přes `parent_id: {_eq: null}`, protože filtr na `null` `uoishelpers` nepodporuje
+
+---
+
+## Slovník chybových kódů – Personalities2
+
+| Kód | Kde | Význam |
+|---|---|---|
+| `f43492be-f74e-4a8a-b586-62ecaeea6395` | `contactTypeInsert` | vložení typu kontaktu pod rodiče selhalo |
+| `c45dc404-0480-423e-b327-94e4cd6eba26` | `contactTypeRootInsert` | vložení kořene katalogu typů kontaktů selhalo |
+| `8506352d-0628-4357-9208-1834837043c8` | `contactTypeUpdate` | úprava typu kontaktu selhala |
+| `bb6f89e0-f8c5-47bb-9d93-e1c52a7e3de4` | `contactTypeDelete` | smazání typu kontaktu selhalo (např. má podtypy nebo kontakty) |
+| `e3785ddd-5239-4f2a-94b1-524f58f0ef1f` | `contactInsert` | vložení kontaktu selhalo |
+| `6509493a-83ff-4032-85b3-80abb180d89c` | `contactUpdate` | úprava kontaktu selhala |
+| `6baf2e9b-3372-42c9-85d0-0909cbb00346` | `contactDelete` | smazání kontaktu selhalo |
+| `060ff44e-3118-400e-aa89-8a5fe6340b0b` | `employmentTypeInsert` | vložení typu zaměstnání pod rodiče selhalo |
+| `85049f56-d6a8-4209-b1ec-d684f3292bf0` | `employmentTypeRootInsert` | vložení kořene katalogu typů zaměstnání selhalo |
+| `bce5ee01-4af3-4305-92d3-b28dc7e6e06b` | `employmentTypeUpdate` | úprava typu zaměstnání selhala |
+| `bf188993-e6a2-4b56-bb2b-dbeb28d5be5a` | `employmentTypeDelete` | smazání typu zaměstnání selhalo (např. má podtypy nebo zaměstnání) |
+| `f794a93b-a470-4931-84a4-d6164dd55c12` | `employmentInsert` | vložení zaměstnání selhalo |
+| `d1deefa2-8553-4537-a752-cf7d1a46a270` | `employmentUpdate` | úprava zaměstnání selhala |
+| `9f14f24b-1988-47f5-98ab-9f1fb49745e0` | `employmentDelete` | smazání zaměstnání selhalo |
+| `cb30622e-9cfb-48b9-bda9-3099eb458311` | `BaseService.Update` | záznam mezitím změnil někdo jiný (`lastchange` nesouhlasí) nebo neexistuje |
+| `2d42b4fb-302f-4280-8e75-cc08eddfe9a2` | `BaseService.Delete` | záznam mezitím změnil někdo jiný (`lastchange` nesouhlasí) |
+| `c075c6f0-61ab-49aa-9d5f-2d13379db46c` | `BaseService.Delete` | mazaný záznam neexistuje |
+| `bb7b17e2-df54-49f9-a089-5ad40e86ac15` | `TypeTreeService.Create` | rodič vkládaného typu neexistuje |
+
+Kód chyby služby (poslední čtyři řádky) má v odpovědi přednost před kódem resolveru. Chyby oprávnění a načítání dat vrací `uoishelpers` s vlastními kódy, například `468e8391-06a7-468e-a659-3d07bb83c977` (chybí role) nebo `a8c2c427-681b-4d46-8d9f-4b833f0c0051` (rodič pro insert s kontextem neexistuje).

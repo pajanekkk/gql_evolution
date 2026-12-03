@@ -113,18 +113,26 @@ async def test_create_loaders_prefers_context_resolver_factory_and_fallback(monk
     assert await extension._create_loaders({}, session) == ("default", session)
 
 
+class RaisingExecutionContext:
+    """Strawberry ExecutionContext without a parsed document."""
+
+    @property
+    def operation_type(self):
+        raise RuntimeError("No GraphQL document available")
+
+
 @pytest.mark.parametrize(
-    "operation, expected",
+    "execution_context, expected",
     [
-        (None, None),
-        (SimpleNamespace(operation=None), None),
-        (SimpleNamespace(operation=FakeOperationType("mutation")), "mutation"),
-        (SimpleNamespace(operation="query"), "query"),
+        (SimpleNamespace(), None),
+        (RaisingExecutionContext(), None),
+        (SimpleNamespace(operation_type=FakeOperationType("mutation")), "mutation"),
+        (SimpleNamespace(operation_type="query"), "query"),
     ],
 )
-def test_get_operation_type_handles_missing_enum_and_plain_string(operation, expected):
+def test_get_operation_type_handles_missing_enum_and_plain_string(execution_context, expected):
     extension = SessionCommitExtension()
-    extension.execution_context = SimpleNamespace(operation=operation)
+    extension.execution_context = execution_context
 
     assert extension._get_operation_type() == expected
 
@@ -156,7 +164,7 @@ async def test_on_operation_commits_mutation_and_injects_service_context():
     extension = SessionCommitExtension()
     extension.execution_context = SimpleNamespace(
         context=context,
-        operation=SimpleNamespace(operation=FakeOperationType("mutation")),
+        operation_type=FakeOperationType("mutation"),
     )
 
     await drive_successful_operation(extension)
@@ -185,7 +193,7 @@ async def test_on_operation_rolls_back_query_without_errors():
     extension = SessionCommitExtension()
     extension.execution_context = SimpleNamespace(
         context=context,
-        operation=SimpleNamespace(operation=FakeOperationType("query")),
+        operation_type=FakeOperationType("query"),
     )
 
     await drive_successful_operation(extension)
@@ -206,7 +214,7 @@ async def test_on_operation_rolls_back_when_context_has_errors():
     extension = SessionCommitExtension()
     extension.execution_context = SimpleNamespace(
         context=context,
-        operation=SimpleNamespace(operation=FakeOperationType("mutation")),
+        operation_type=FakeOperationType("mutation"),
     )
 
     operation = extension.on_operation()
@@ -231,7 +239,7 @@ async def test_on_operation_rolls_back_and_appends_error_on_exception():
     extension = SessionCommitExtension()
     extension.execution_context = SimpleNamespace(
         context=context,
-        operation=SimpleNamespace(operation=FakeOperationType("mutation")),
+        operation_type=FakeOperationType("mutation"),
     )
 
     operation = extension.on_operation()

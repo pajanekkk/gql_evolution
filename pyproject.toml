@@ -2,7 +2,7 @@
 name = 'event-boilerplate-project'
 version = '0.1.0'
 description = 'Event/EventInvitation boilerplate for Strawberry GraphQL federation using uoishelpers'
-requires-python = '>=3.12'
+requires-python = '>=3.11'
 dependencies = [
   'strawberry-graphql',
   'sqlalchemy',

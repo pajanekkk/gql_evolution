@@ -225,11 +225,31 @@ Přidán `tests/services/test_personalities2_services.py` (31 testů). Běží n
 
 ---
 
-### Co zbývá (stav k 2026-12-02)
+### 2026-12-07 – Rollback při chybě v resolveru, graphql-core a federace
+
+**Rollback při chybě v resolveru**
+- **Problém:** výjimku vyhozenou v resolveru Strawberry zachytí a zapíše jen do `errors` odpovědi, do `SessionCommitExtension` se nedostane. Extension kontrolovala jen `context['errors']`, kam zapisují oprávňovací extensions a služby, a mutaci s takovou chybou commitla. Projevilo se to při mutaci `contactInsert` bez přihlášení (`KeyError: 'id'` v `UserRoleProviderExtension`). Kdyby resolver spadl až po zápisu, částečná změna by zůstala v databázi.
+- **Řešení:** extension po provedení operace kontroluje i chyby ve výsledku (`execution_context.result.errors`) a při jakékoli chybě dělá rollback. Mutace se tak vrátí i tehdy, když selže jen vedlejší pole v odpovědi.
+- **Testy:** `test_real_schema_rolls_back_mutation_when_resolver_raises` (chyba v resolveru, falešná session) a `test_contact_insert_is_rolled_back_when_result_resolver_fails` (kontakt zapsaný do SQLite se po chybě v poli `user` vrátí).
+
+**Mutace padaly na verzi graphql-core**
+- **Problém:** po přihlášení mutace spadla v `uoishelpers` (`RolePermissionSchemaExtension`) na `TypeError: Invalid AST Node`. Knihovna skládá dotaz na role ze seznamů a `print_ast` v graphql-core 3.3.0 to odmítne. Ve verzi 3.3.2, kterou má kontejner, to funguje.
+- **Řešení:** `graphql-core>=3.3.2` v `requirements.txt` i `requirements-dev.txt`. Do `requirements-dev.txt` přibylo i vše z `requirements.txt` a `uoishelpers` je teď v obou připnutý na stejný commit. `requirements.txt` zůstává, protože z něj instaluje týmový Dockerfile.
+
+**Federace a lokální spuštění**
+- `StateGQLModel` převzat z týmového repa bez pole `name`: pole `@external`, které nepoužívá žádný `@key`, `@requires` ani `@provides`, Apollo gateway odmítla složit. `name` dodává UG jako vlastník stavu.
+- `GQLUG_ENDPOINT_URL` v `environment.txt` ukazuje na `http://localhost:33003/gql`, kde v Dockeru běží UG. Původní `33007/api/gql` neexistuje. Bez správné adresy nefunguje přihlášení, a tedy ani mutace.
+
+**Testy:** celá sada proti samostatné testovací databázi na Postgresu: 213 testů prošlo, selhávají jen dva starší testy `BaseService`.
+
+---
+
+### Co zbývá (stav k 2026-12-07)
 
 - autorizace jednotlivých atributů (kdo smí číst které pole)
 - oprava dvou starších selhávajících testů `BaseService` (`test_execute_service_method_maps_sqlalchemy_errors` a `test_execute_service_method_maps_unexpected_exception_with_origin` v duplicitním `tests/test_base_service_unit.py`)
 - kořeny katalogu nejdou vyfiltrovat přes `parent_id: {_eq: null}`, protože filtr na `null` `uoishelpers` nepodporuje
+- `uoishelpers` při nepřihlášeném uživateli padá na `KeyError: 'id'` místo typové chyby „you are not authorized“; díky rollbacku se nic neuloží, ale hláška pro klienta je nesrozumitelná
 
 ---
 

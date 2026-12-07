@@ -15,6 +15,8 @@ sqlalchemy_utils
 pydantic
 starlette
 strawberry-graphql
+# 3.3.0 nejde s uoishelpers (RolePermissionSchemaExtension: Invalid AST Node)
+graphql-core>=3.3.2
 aiodataloader
 pyjwt[crypto]
 

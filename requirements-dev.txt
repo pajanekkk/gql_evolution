@@ -4,6 +4,8 @@ uvicorn[standard]
 gunicorn
 
 asyncpg
+sqlalchemy-cockroachdb
+
 aiohttp
 requests
 
@@ -13,12 +15,16 @@ sqlalchemy_utils
 pydantic
 starlette
 strawberry-graphql
+# 3.3.0 nejde s uoishelpers (RolePermissionSchemaExtension: Invalid AST Node)
+graphql-core>=3.3.2
 aiodataloader
 pyjwt[crypto]
 
+pyinstrument
 prometheus_client
-https://github.com/hrbolek/uoishelpers/archive/refs/heads/main.zip
+https://github.com/hrbolek/uoishelpers/archive/4e41615436d6effbe248d8503e4df373549bcec3.zip
 
+# testy
 pytest
 pytest-cov
 pytest-asyncio

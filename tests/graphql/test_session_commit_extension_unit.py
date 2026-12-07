@@ -162,6 +162,28 @@ async def test_real_schema_commits_only_mutations(ExplicitSchema, document, comm
     assert (session.commits, session.rollbacks) == (commits, rollbacks)
 
 
+@pytest.mark.asyncio
+async def test_real_schema_rolls_back_mutation_when_resolver_raises(ExplicitSchema, monkeypatch):
+    from tests.support.fake_whoami_extension import FakeWhoAmIExtension
+
+    # přihlášený uživatel bez id: UserRoleProviderExtension z uoishelpers spadne na KeyError
+    monkeypatch.setattr(FakeWhoAmIExtension, "user", {"name": "uživatel bez id"})
+    session = FakeSession()
+    maker = FakeSessionMaker(session)
+    context = GraphQLContext(
+        session_maker_factory=lambda: maker,
+        loaders_factory=lambda received_session: object(),
+    )
+
+    result = await ExplicitSchema.execute(
+        """mutation { contactInsert(contact: {userId: "51d101a0-81f1-44ca-8366-6cf51432e8d6", value: "x"}) { __typename } }""",
+        context_value=context,
+    )
+
+    assert result.errors, "resolver měl spadnout"
+    assert (session.commits, session.rollbacks) == (0, 1)
+
+
 async def drive_successful_operation(extension: SessionCommitExtension):
     operation = extension.on_operation()
     await operation.__anext__()

@@ -109,8 +109,11 @@ class SessionCommitExtension(SchemaExtension):
                 # zadny resolver nebezel) konci rollbackem
                 operation_type = self._get_operation_type()
                 errors = context.get('errors', [])
+                # vyjimku z resolveru Strawberry nepropusti az sem, jen ji zapise do vysledku;
+                # i takova operace (napr. chyba az po zapisu) se musi cela vratit
+                result_errors = getattr(getattr(self.execution_context, 'result', None), 'errors', None)
 
-                if errors:
+                if errors or result_errors:
                     await session.rollback()
                     print('Rollback session due to error flag', flush=True)
                 elif operation_type == 'mutation':

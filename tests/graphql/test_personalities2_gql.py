@@ -187,6 +187,33 @@ async def test_contact_crud_with_optimistic_locking(gql):
 
 
 @pytest.mark.asyncio
+async def test_contact_insert_is_rolled_back_when_result_resolver_fails(ExplicitSchema, RolePermissionSchemaExtensionOverride, session_maker, monkeypatch):
+    from src.DBDefinitions import ContactModel
+    from src.GraphTypeDefinitions.Domain_UG.UserGQLModel import UserGQLModel
+
+    async def failing_resolve_reference(cls, info=None, id=None, **kwargs):
+        raise RuntimeError("chyba až po zápisu kontaktu")
+
+    monkeypatch.setattr(UserGQLModel, "resolve_reference", classmethod(failing_resolve_reference))
+    RolePermissionSchemaExtensionOverride.set_response(explicit_permission_response("administrátor"))
+    contact_id = str(uuid.uuid4())
+    context = GraphQLContext(session_maker_factory=lambda: session_maker)
+    context["user"] = explicit_user()
+
+    result = await ExplicitSchema.execute(
+        """mutation($c: ContactInsertGQLModel!) {
+          contactInsert(contact: $c) { __typename ... on ContactGQLModel { id user { id } } }
+        }""",
+        variable_values={"c": {"id": contact_id, "userId": str(uuid.uuid4()), "value": "nesmi zustat"}},
+        context_value=context,
+    )
+
+    assert result.errors, "resolver pole user měl spadnout"
+    async with session_maker() as session:
+        assert await session.get(ContactModel, uuid.UUID(contact_id)) is None
+
+
+@pytest.mark.asyncio
 async def test_contact_insert_requires_role(gql):
     user_id = str(uuid.uuid4())
     result = await insert_contact(gql, user_id, value="x@example.com", role="cvičící")

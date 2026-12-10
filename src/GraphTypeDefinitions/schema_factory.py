@@ -41,6 +41,8 @@ def create_schema(
     *,
     extensions: list[ExtensionSpec] | None = None,
     include_cache_extensions: bool = False,
+    query: type = Query,
+    mutation: type = Mutation,
 ):
     """Create Strawberry federation schema.
 
@@ -63,8 +65,8 @@ def create_schema(
         ])
 
     return strawberry.federation.Schema(
-        query=Query,
-        mutation=Mutation,
+        query=query,
+        mutation=mutation,
         types=[UserGQLModel, StateGQLModel],
         config=StrawberryConfig(
             default_resolver=gql_default_resolver,

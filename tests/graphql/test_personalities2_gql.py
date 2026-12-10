@@ -329,3 +329,12 @@ def test_personalities2_foreign_keys_have_relation_directive_and_descriptions(Ex
                 checked += 1
 
     assert checked == 14
+
+
+def test_production_root_has_no_events():
+    # Event typy ve federaci poskytuje subgraf office; duplicita rozbije kompozici v Apollu
+    from src.GraphTypeDefinitions.schema_factory import create_schema
+
+    sdl = create_schema(extensions=[]).as_str()
+    assert "EventGQLModel" not in sdl
+    assert "contactById" in sdl
